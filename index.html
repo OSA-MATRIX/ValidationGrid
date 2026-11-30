@@ -1,0 +1,737 @@
+<!doctype html>
+<!--
+================================================================================
+ VALIDADOR DE DATOS  -  GUIA DE MANTENIMIENTO
+================================================================================
+
+QUE ES
+  Reemplazo en un solo archivo HTML del validador .NET (WinForms). Se abre con doble
+  clic en el navegador: no se instala nada y no pide permisos de administrador.
+  Valida archivos planos (CSV/TXT) contra "contratos" .rules publicados en GitHub.
+
+FLUJO DE USO
+  1. Aparece "Acceso": se elige la empresa y se escribe su clave.
+  2. El archivo descarga los contratos de esa empresa desde GitHub
+     (companies/<carpeta>/productos.rules y clientes.rules) y avisa cuantos hallo.
+  3. Se elige el contrato, se busca el archivo de datos y se pulsa "Analizar".
+  4. La tabla lista cada incidencia: Linea, Campo, Error (dato original, en rojo) y Mensaje.
+  5. "Exportar" baja las incidencias a CSV; "Limpiar" reinicia; "Cambiar empresa" vuelve al acceso.
+
+DE DONDE SALEN LOS CONTRATOS
+  Repositorio fijo: https://github.com/OSAMDLZ/ValidationGrid  (rama main)
+    companies/otro/productos.rules
+    companies/otro/clientes.rules
+    companies/mobilevendor /productos.rules   <- la carpeta tiene un espacio al final (el codigo lo contempla)
+    companies/mobilevendor /clientes.rules
+  Se descargan de raw.githubusercontent.com cada vez que alguien entra, asi que un cambio
+  en un .rules llega a todos sin tocar este HTML (GitHub puede tardar unos minutos en refrescar).
+  Sin internet, usa la ultima copia guardada en el navegador de ese equipo (si ya hubo una descarga).
+
+COMO ESTA ORGANIZADO ESTE ARCHIVO (buscar estos titulos)
+  <style>            Estilos. Colores en variables :root; modo oscuro automatico.
+  <body>             Pantalla principal y los cuadros de dialogo (acceso, progreso, aviso).
+  <script id="core"> MOTOR de validacion (sin pantalla): lectura de lineas, evaluador de
+                     expresiones, compilacion de contratos y validacion por linea.
+  <script> final     INTERFAZ: configuracion (REPO, FILES, COMPANIES), acceso, carga de
+                     contratos, analisis con progreso, resultados, exportar.
+
+TAREAS FRECUENTES
+  * Agregar un contrato nuevo a una empresa existente (ej. "ventas.rules"):
+      subirlo a companies/<carpeta>/ y agregar su nombre a FILES en la seccion "Configuracion fija".
+  * Agregar una empresa:
+      1) Crear companies/<carpeta>/ en el repositorio con sus .rules.
+      2) Elegir una clave y calcular su hash: abrir este HTML en el navegador, F12 > Consola, pegar
+         (cambiando EMPRESA_ID y LA_CLAVE):
+           (async()=>{const t='ValidationGrid|EMPRESA_ID|LA_CLAVE';const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t));console.log([...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join(''))})()
+      3) Agregar la fila en COMPANIES con id, label, folders y keyHash (el resultado del paso 2).
+  * Cambiar una clave: recalcular el hash como arriba y reemplazar keyHash. Se distingue mayuscula/minuscula.
+  * Cambiar de repositorio o rama: constante REPO en "Configuracion fija".
+  * Agregar una funcion a las reglas cruzadas: nuevo 'case' en callFn().
+
+FORMATO DE UN CONTRATO (.rules, JSON)
+  {
+    "ruleSetName": "Producto",     // nombre que se ve en la lista de contratos (obligatorio, unico por empresa)
+    "fileExtension": "csv",        // informativo: avisa si el archivo elegido tiene otra extension
+    "delimiter": "|",              // separador de columnas ("\t" o "tab" para tabulador; por defecto ",")
+    "hasHeader": false,            // true = se salta la primera linea
+    "fields": [                    // EN EL MISMO ORDEN que las columnas del archivo
+      { "name": "Peso", "required": true, "unique": false,
+        "regex": "^\\d+\\.\\d{3}$",   // se aplica a valores no vacios; en JSON las barras se escriben dobles
+        "description": "Mensaje que se muestra si falla la regex" }
+    ],
+    "crossFieldRules": [           // opcional: reglas entre campos. La expresion debe dar TRUE cuando la fila esta BIEN
+      { "expression": "Modulo != '999' or CanalCliente == '1'",
+        "description": "Si el Modulo es 999, el CanalCliente debe ser 1." }
+    ]
+  }
+  - Una regla cruzada que dispara el error cuando es FALSE. Para "si A entonces B" se escribe  NOT A OR B.
+    (Error tipico: "Modulo == '999' and CanalCliente == '1'" marca error en toda fila donde Modulo no es 999.)
+  - Un nombre de campo inexistente o una regex invalida NO rompe el contrato: la regla se omite y se muestra un aviso.
+
+SINTAXIS DE LAS EXPRESIONES (reglas cruzadas, estilo NCalc)
+  Textos entre comillas simples: 'CE'.  Numeros: 10, 3.5.  Logicos: true, false.
+  Comparacion: ==  !=  <>  <  >  <=  >=        Logica: and  or  not  (tambien && || !)
+  Aritmetica: + - * / %        Agrupar: ( )        Campo con espacios: [Mi Campo]
+  Funciones: if(c,a,b)  in(x,a,b,...)  abs  round(x,n)  floor  ceiling  min  max  pow  sqrt
+  Un valor que parece numero se trata como numero (150.50) y el resto como texto.
+
+SEGURIDAD (leer antes de confiar en las claves)
+  * Las claves NO protegen los datos. Este HTML y los .rules son publicos: quien abra "Ver codigo fuente"
+    ve las huellas SHA-256 (no las claves en texto), pero una clave corta o comun se puede adivinar
+    probando combinaciones, y los .rules se pueden leer directo en GitHub sin pasar por aqui.
+  * Sirven para ordenar quien ve que contratos, no para esconder informacion confidencial.
+  * Los archivos de datos que se analizan NUNCA salen del equipo: se procesan en el navegador.
+  * Si se necesita proteccion real: repositorio privado + acceso desde un servidor propio.
+
+LIMITACIONES CONOCIDAS
+  * Un navegador no puede leer rutas del disco: "Ubicacion del archivo" muestra solo el nombre.
+  * La tabla muestra las primeras 5.000 incidencias (MAX_ROWS); Exportar incluye todas.
+  * Valores como '01' se comparan como numero 1 en las reglas cruzadas, asi que '01' == '1' da true.
+  * Si una regla cruzada compara con > o < y el campo viene vacio, se reporta "No se pudo evaluar la regla".
+
+PRUEBAS RAPIDAS
+  * Todo el codigo entre // ==CORE START== y // ==CORE END== corre tambien en Node: se extrae ese bloque,
+    se llama compileContract(texto), createRun(c) y processLine(run, nroLinea, texto) y se imprime run.results.
+  * Prueba manual: entrar con cada empresa, elegir cada contrato, analizar un archivo con filas buenas y malas.
+
+HISTORIAL
+  v2 (nov 2026)  Version HTML. Reglas cruzadas (evaluador propio compatible con la sintaxis NCalc).
+                 Acceso por empresa, repositorio fijo ValidationGrid, sin carga manual de .rules.
+================================================================================
+-->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Validador de Datos</title>
+<style>
+/* ESTILOS. Colores como variables en :root (claro/oscuro automatico). Controles de 28px de alto segun el spec. */
+:root{
+  --bg:#f3f4f6; --panel:#ffffff; --text:#1f2937; --muted:#6b7280; --border:#d1d5db;
+  --accent:#2563eb; --accent-text:#ffffff; --danger:#c62828; --ok:#15803d; --head:#e5e7eb; --row-alt:#f9fafb;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#111827; --panel:#1f2937; --text:#e5e7eb; --muted:#9ca3af; --border:#374151;
+    --accent:#3b82f6; --danger:#ff6b6b; --ok:#4ade80; --head:#273244; --row-alt:#222c3b; }
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:10pt/1.4 "Segoe UI",system-ui,sans-serif}
+.app{max-width:1100px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:12px;min-height:100%}
+header{display:flex;align-items:baseline;gap:10px}
+h1{font-size:16pt;margin:0;font-weight:600}
+.ver{color:var(--muted);font-size:9pt}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:14px}
+.row{display:grid;grid-template-columns:170px 1fr;gap:10px;align-items:center;margin-bottom:10px}
+.row label{font-weight:600}
+.field{display:flex;gap:8px}
+.field > input,.field > select{flex:1;min-width:0}
+input,select,button{height:28px;font:inherit;color:var(--text)}
+input,select{background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:0 8px}
+input[readonly]{background:var(--row-alt)}
+button{background:var(--head);border:1px solid var(--border);border-radius:4px;padding:0 14px;cursor:pointer;white-space:nowrap}
+button:hover:not(:disabled){filter:brightness(.96)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text);font-weight:600;min-width:110px}
+.actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+#resumen{color:var(--muted)}
+#resumen.ok{color:var(--ok);font-weight:600}
+#resumen.bad{color:var(--danger);font-weight:600}
+#avisos{margin-top:8px;font-size:9pt;color:var(--muted)}
+#avisos div::before{content:"⚠ "}
+.hint{font-size:9pt;color:var(--muted);margin-top:6px}
+.hint a{color:var(--accent);cursor:pointer;text-decoration:underline}
+.results{flex:1;display:flex;flex-direction:column;min-height:260px}
+.tablewrap{flex:1;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:6px;max-height:55vh;min-height:220px}
+table{border-collapse:collapse;table-layout:fixed;width:100%;min-width:720px}
+th,td{padding:4px 8px;border-bottom:1px solid var(--border);text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+th{position:sticky;top:0;background:var(--head);font-weight:600;z-index:1;user-select:none}
+tbody tr:nth-child(even){background:var(--row-alt)}
+td.err{color:var(--danger);font-weight:600;font-family:Consolas,monospace}
+td.err.vacio{font-style:italic;font-weight:400}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+.grip{position:absolute;right:0;top:0;bottom:0;width:6px;cursor:col-resize}
+.grip:hover{background:var(--accent);opacity:.5}
+th{position:sticky}
+th .lbl{display:block;overflow:hidden;text-overflow:ellipsis}
+.empty{padding:28px;text-align:center;color:var(--muted)}
+.footer{display:flex;gap:8px;align-items:center;margin-top:10px}
+.footer .note{margin-left:auto;color:var(--muted);font-size:9pt}
+dialog{border:1px solid var(--border);border-radius:8px;background:var(--panel);color:var(--text);padding:18px;width:min(460px,92vw);box-shadow:0 10px 40px rgba(0,0,0,.35)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog h2{font-size:12pt;margin:0 0 12px}
+dialog label{display:block;font-weight:600;margin-bottom:6px}
+dialog input,dialog select{width:100%}
+dialog .fld{margin-bottom:12px}
+#loginErr{color:var(--danger);font-size:9pt;min-height:1.3em;margin-top:2px}
+.who{margin-left:auto;display:flex;align-items:center;gap:10px;color:var(--muted)}
+.who b{color:var(--text)}
+.who[hidden]{display:none}
+dialog .btns{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+progress{width:100%;height:18px;margin-top:10px}
+#progTxt{color:var(--muted);font-size:9pt;margin-top:6px}
+@media (max-width:640px){ .row{grid-template-columns:1fr;gap:4px} }
+</style>
+</head>
+<body>
+<!-- PANTALLA PRINCIPAL: panel de seleccion (contrato + archivo + Analizar) y tabla de resultados. -->
+<div class="app">
+  <header>
+    <h1>Validador de Datos</h1>
+    <span class="ver">MVP v2 · versión HTML portable</span>
+    <div class="who" id="who" hidden>Empresa: <b id="whoName"></b><button id="btnCambiar" type="button">Cambiar empresa</button></div>
+  </header>
+
+  <section class="panel">
+    <div class="row">
+      <label for="contrato">Contrato de datos</label>
+      <div class="field">
+        <select id="contrato"></select>
+      </div>
+    </div>
+    <div class="row">
+      <label for="archivoTxt">Ubicación del archivo</label>
+      <div class="field">
+        <input id="archivoTxt" readonly placeholder="Ningún archivo seleccionado">
+        <button id="btnExaminar" type="button">Examinar…</button>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="btnAnalizar" class="primary" type="button" disabled>Analizar</button>
+      <span id="resumen"></span>
+    </div>
+    <div id="avisos"></div>
+    <div class="hint" id="hintContratos"></div>
+    <input id="fileInput" type="file" hidden>
+  </section>
+
+  <section class="results">
+    <div class="tablewrap">
+      <table id="tabla">
+        <colgroup><col style="width:50px"><col style="width:80px"><col style="width:220px"><col></colgroup>
+        <thead><tr>
+          <th><span class="lbl">Línea</span><span class="grip"></span></th>
+          <th><span class="lbl">Campo</span><span class="grip"></span></th>
+          <th><span class="lbl">Error</span><span class="grip"></span></th>
+          <th><span class="lbl">Mensaje</span></th>
+        </tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+      <div id="vacio" class="empty">Seleccione un contrato y un archivo, luego pulse <b>Analizar</b>.</div>
+    </div>
+    <div class="footer">
+      <button id="btnLimpiar" type="button" disabled>Limpiar</button>
+      <button id="btnExportar" type="button" disabled>Exportar</button>
+      <span class="note" id="nota"></span>
+    </div>
+  </section>
+</div>
+
+<!-- Acceso por empresa -->
+<dialog id="dlgLogin">
+  <form id="loginForm" autocomplete="off">
+    <h2>Acceso</h2>
+    <div class="fld">
+      <label for="empresa">Empresa</label>
+      <select id="empresa"></select>
+    </div>
+    <div class="fld">
+      <label for="clave">Clave</label>
+      <input id="clave" type="password" autocomplete="off">
+      <div id="loginErr" role="alert"></div>
+    </div>
+    <div class="btns"><button id="loginOk" class="primary" type="submit">Ingresar</button></div>
+  </form>
+</dialog>
+
+<!-- Progreso -->
+<dialog id="dlgProg">
+  <h2 id="progMsg">Analizando calidad de datos...</h2>
+  <progress id="prog" max="100"></progress>
+  <div id="progTxt"></div>
+</dialog>
+
+<!-- Info genérico -->
+<dialog id="dlgInfo">
+  <h2 id="infoTitle"></h2>
+  <div id="infoBody"></div>
+  <div class="btns"><button id="infoOk" class="primary" type="button">Aceptar</button></div>
+</dialog>
+
+<!-- ============================ MOTOR ============================ -->
+<script id="core">
+/* MOTOR DE VALIDACION. No toca la pantalla (DOM): solo recibe texto y devuelve incidencias.
+   Equivale a ValidationEngine + NCalc del .exe. Se puede probar solo, sin navegador (ver guia, seccion Pruebas).
+   Las marcas // ==CORE START== y // ==CORE END== delimitan el motor para extraerlo en pruebas: no borrarlas. */
+// ==CORE START==
+'use strict';
+
+/* ---------- Lectura de líneas delimitadas ---------- */
+/** Divide una linea por el delimitador. Respeta comillas dobles ("a,b" es un solo valor; "" es una comilla). */
+function parseLine(line, d) {
+  if (line.indexOf('"') === -1) return line.split(d);
+  const out = []; let cur = '', q = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) {
+      if (c === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; }
+      else cur += c;
+    } else if (c === '"' && cur === '') q = true;
+    else if (line.startsWith(d, i)) { out.push(cur); cur = ''; i += d.length - 1; }
+    else cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+
+/* ---------- Evaluador de expresiones (sintaxis estilo NCalc) ---------- */
+/** Paso 1 de las reglas cruzadas: convierte el texto de la expresion en fichas (numeros, textos, campos, operadores).
+    Acepta and/or/not y &&/||/!, = o ==, <> o !=, 'texto' o "texto", y [Campo con espacios]. */
+function tokenize(s) {
+  const t = []; let i = 0;
+  const two = ['==', '!=', '<>', '<=', '>=', '&&', '||'];
+  while (i < s.length) {
+    const c = s[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === "'" || c === '"') {
+      let j = i + 1, v = '';
+      while (j < s.length && s[j] !== c) { if (s[j] === '\\' && j + 1 < s.length) { v += s[j + 1]; j += 2; } else v += s[j++]; }
+      if (j >= s.length) throw new Error('Cadena de texto sin cerrar');
+      t.push({ k: 'str', v }); i = j + 1; continue;
+    }
+    if (c === '[') {
+      const j = s.indexOf(']', i);
+      if (j < 0) throw new Error('Falta ] de cierre');
+      t.push({ k: 'id', v: s.slice(i + 1, j) }); i = j + 1; continue;
+    }
+    const rest = s.slice(i);
+    let m = /^(\d+(\.\d+)?|\.\d+)/.exec(rest);
+    if (m) { t.push({ k: 'num', v: parseFloat(m[0]) }); i += m[0].length; continue; }
+    m = /^[\p{L}_][\p{L}\p{N}_]*/u.exec(rest);
+    if (m) {
+      const w = m[0], lw = w.toLowerCase();
+      if (lw === 'and' || lw === 'or' || lw === 'not') t.push({ k: 'op', v: lw === 'and' ? '&&' : lw === 'or' ? '||' : '!' });
+      else if (lw === 'true' || lw === 'false') t.push({ k: 'bool', v: lw === 'true' });
+      else t.push({ k: 'id', v: w });
+      i += w.length; continue;
+    }
+    const d2 = s.substr(i, 2);
+    if (two.includes(d2)) { t.push({ k: 'op', v: d2 === '<>' ? '!=' : d2 }); i += 2; continue; }
+    if ('=<>!+-*/%(),'.includes(c)) { t.push({ k: 'op', v: c === '=' ? '==' : c }); i++; continue; }
+    throw new Error('Carácter no válido: ' + c);
+  }
+  return t;
+}
+
+/** Paso 2: arma el arbol de la expresion respetando la precedencia (or < and < igualdad < comparacion < suma < producto < unarios).
+    Devuelve { ast, ids } donde ids son los campos que la expresion usa (para validarlos contra el contrato). */
+function parseExpr(src) {
+  const toks = tokenize(src); let p = 0; const ids = new Set();
+  const peek = () => toks[p];
+  const isOp = (...v) => peek() && peek().k === 'op' && v.includes(peek().v);
+  const eat = v => { if (!isOp(v)) throw new Error('Se esperaba ' + v); p++; };
+  function or() { let l = and(); while (isOp('||')) { p++; l = { t: 'or', l, r: and() }; } return l; }
+  function and() { let l = eq(); while (isOp('&&')) { p++; l = { t: 'and', l, r: eq() }; } return l; }
+  function eq() { let l = rel(); while (isOp('==', '!=')) { const o = toks[p++].v; l = { t: 'bin', o, l, r: rel() }; } return l; }
+  function rel() { let l = add(); while (isOp('<', '>', '<=', '>=')) { const o = toks[p++].v; l = { t: 'bin', o, l, r: add() }; } return l; }
+  function add() { let l = mul(); while (isOp('+', '-')) { const o = toks[p++].v; l = { t: 'bin', o, l, r: mul() }; } return l; }
+  function mul() { let l = un(); while (isOp('*', '/', '%')) { const o = toks[p++].v; l = { t: 'bin', o, l, r: un() }; } return l; }
+  function un() {
+    if (isOp('!')) { p++; return { t: 'not', e: un() }; }
+    if (isOp('-')) { p++; return { t: 'neg', e: un() }; }
+    return prim();
+  }
+  function prim() {
+    const k = peek();
+    if (!k) throw new Error('Expresión incompleta');
+    if (k.k === 'num' || k.k === 'str' || k.k === 'bool') { p++; return { t: 'lit', v: k.v }; }
+    if (k.k === 'id') {
+      p++;
+      if (isOp('(')) {
+        p++; const args = [];
+        if (!isOp(')')) { do { args.push(or()); if (isOp(',')) p++; else break; } while (true); }
+        eat(')'); return { t: 'fn', name: k.v.toLowerCase(), args };
+      }
+      ids.add(k.v); return { t: 'id', name: k.v };
+    }
+    if (isOp('(')) { p++; const e = or(); eat(')'); return e; }
+    throw new Error('Símbolo inesperado');
+  }
+  const ast = or();
+  if (p < toks.length) throw new Error('Símbolo inesperado al final');
+  return { ast, ids: [...ids] };
+}
+
+/** Convierte a numero o lanza error si el valor no es numerico (por ejemplo un campo vacio en una comparacion con >). */
+function toNum(v) {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string' && v.trim() !== '' && !isNaN(Number(v))) return Number(v);
+  throw new Error(`"${v}" no es numérico`);
+}
+/** Igualdad flexible: 'texto'=='texto'; si los tipos difieren intenta comparar como numeros (999 == '999'). */
+function looseEq(a, b) {
+  if (typeof a === typeof b) return a === b;
+  try { return toNum(a) === toNum(b); } catch { return false; }
+}
+/** Paso 3: evalua el arbol para una fila. P = { NombreCampo: valor } con los valores de esa fila. */
+function evalAst(n, P) {
+  switch (n.t) {
+    case 'lit': return n.v;
+    case 'id': return P[n.name];
+    case 'not': return !asBool(evalAst(n.e, P));
+    case 'neg': return -toNum(evalAst(n.e, P));
+    case 'or': return asBool(evalAst(n.l, P)) || asBool(evalAst(n.r, P));
+    case 'and': return asBool(evalAst(n.l, P)) && asBool(evalAst(n.r, P));
+    case 'fn': return callFn(n, P);
+    case 'bin': {
+      const a = evalAst(n.l, P), b = evalAst(n.r, P);
+      switch (n.o) {
+        case '==': return looseEq(a, b);
+        case '!=': return !looseEq(a, b);
+        case '<': return toNum(a) < toNum(b);
+        case '>': return toNum(a) > toNum(b);
+        case '<=': return toNum(a) <= toNum(b);
+        case '>=': return toNum(a) >= toNum(b);
+        case '+': return (typeof a === 'string' && typeof b === 'string') ? a + b : toNum(a) + toNum(b);
+        case '-': return toNum(a) - toNum(b);
+        case '*': return toNum(a) * toNum(b);
+        case '/': { const d = toNum(b); if (d === 0) throw new Error('División por cero'); return toNum(a) / d; }
+        case '%': return toNum(a) % toNum(b);
+      }
+    }
+  }
+  throw new Error('Nodo desconocido');
+}
+/** Las reglas deben resolver a true/false; cualquier otra cosa es un error de la regla. */
+function asBool(v) { if (typeof v !== 'boolean') throw new Error('Se esperaba un valor lógico (true/false)'); return v; }
+/** Funciones disponibles: if(c,a,b), in(x,a,b,...), abs, round(x[,n]), floor, ceiling, min, max, pow, sqrt.
+    Para agregar una: nuevo 'case' en el switch (los nombres se comparan en minusculas). */
+function callFn(n, P) {
+  const f = n.name, a = n.args;
+  if (f === 'if') { if (a.length !== 3) throw new Error('if() requiere 3 argumentos'); return asBool(evalAst(a[0], P)) ? evalAst(a[1], P) : evalAst(a[2], P); }
+  const v = a.map(x => evalAst(x, P));
+  switch (f) {
+    case 'in': return v.slice(1).some(x => looseEq(v[0], x));
+    case 'abs': return Math.abs(toNum(v[0]));
+    case 'round': return v.length > 1 ? Number(toNum(v[0]).toFixed(toNum(v[1]))) : Math.round(toNum(v[0]));
+    case 'floor': return Math.floor(toNum(v[0]));
+    case 'ceiling': return Math.ceil(toNum(v[0]));
+    case 'min': return Math.min(...v.map(toNum));
+    case 'max': return Math.max(...v.map(toNum));
+    case 'pow': return Math.pow(toNum(v[0]), toNum(v[1]));
+    case 'sqrt': return Math.sqrt(toNum(v[0]));
+  }
+  throw new Error('Función no soportada: ' + n.name);
+}
+/** Tipa un valor de texto: '12.5' -> numero 12.5; cualquier otra cosa queda como texto ('01' queda 1, ver Limitaciones). */
+const typed = v => { const s = v.trim(); return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : s; };
+
+/* ---------- Contrato (.rules) ---------- */
+/** Lee y valida un .rules (JSON). Lanza Error si es invalido (falta ruleSetName/fields, JSON roto).
+    Regex o reglas cruzadas con problemas NO detienen: se omiten y se informan en 'warnings'. */
+function compileContract(rawText) {
+  let j;
+  try { j = JSON.parse(rawText); } catch (e) { throw new Error('JSON inválido: ' + e.message); }
+  if (!j || typeof j.ruleSetName !== 'string' || !j.ruleSetName.trim()) throw new Error('Falta "ruleSetName"');
+  if (!Array.isArray(j.fields) || !j.fields.length) throw new Error('Falta la lista "fields"');
+  const warnings = [];
+  let d = j.delimiter; if (d === undefined || d === '') d = ',';
+  if (d === '\\t' || String(d).toLowerCase() === 'tab') d = '\t';
+  const fields = j.fields.map((f, i) => {
+    if (!f || !f.name) throw new Error(`El campo #${i + 1} no tiene "name"`);
+    let re = null;
+    if (f.regex) { try { re = new RegExp(f.regex); } catch (e) { warnings.push(`Regex inválida en ${f.name}: se omite`); } }
+    return { name: f.name, required: !!f.required, unique: !!f.unique, re, description: f.description || '' };
+  });
+  const names = new Set(fields.map(f => f.name));
+  const cross = [];
+  (j.crossFieldRules || []).forEach((r, i) => {
+    try {
+      const { ast, ids } = parseExpr(r.expression || '');
+      const bad = ids.filter(x => !names.has(x));
+      if (bad.length) throw new Error('campos desconocidos: ' + bad.join(', '));
+      cross.push({ expression: r.expression, ast, ids, description: r.description || 'No cumple la regla cruzada.' });
+    } catch (e) { warnings.push(`Regla cruzada #${i + 1} omitida (${e.message})`); }
+  });
+  return { name: j.ruleSetName.trim(), ext: (j.fileExtension || '').toLowerCase().replace(/^(?=[^.])/, '.'), delimiter: d,
+           hasHeader: !!j.hasHeader, fields, cross, warnings };
+}
+
+/* ---------- Ejecución ---------- */
+/** Crea el estado de una ejecucion: mapas para detectar duplicados (unique), lista de incidencias y contador. */
+function createRun(contract) {
+  return { c: contract, seen: contract.fields.map(f => f.unique ? new Map() : null), results: [], analyzed: 0 };
+}
+/** Valida UNA linea: por campo (obligatorio, regex, unico) y luego las reglas cruzadas.
+    Cada problema se agrega a run.results como { line, field, value, msg }. Las lineas en blanco se ignoran. */
+function processLine(run, lineNo, raw) {
+  if (raw.trim() === '') return;
+  const c = run.c, R = run.results; run.analyzed++;
+  const vals = parseLine(raw, c.delimiter);
+  for (let i = 0; i < c.fields.length; i++) {
+    const f = c.fields[i], v = vals[i] === undefined ? '' : vals[i], empty = v.trim() === '';
+    if (empty) { if (f.required) R.push({ line: lineNo, field: f.name, value: v, msg: `Campo obligatorio vacío (${f.name}).` }); }
+    else if (f.re && !f.re.test(v)) R.push({ line: lineNo, field: f.name, value: v, msg: f.description || 'Formato inválido.' });
+    if (f.unique && !empty) {
+      const m = run.seen[i];
+      if (m.has(v)) R.push({ line: lineNo, field: f.name, value: v, msg: `Valor duplicado (primera aparición en la línea ${m.get(v)}).` });
+      else m.set(v, lineNo);
+    }
+  }
+  for (const r of c.cross) {
+    const P = {}, shown = [];
+    for (const id of r.ids) { const v = vals[c.fields.findIndex(f => f.name === id)] ?? ''; P[id] = typed(v); shown.push(v); }
+    let ok;
+    try { ok = asBool(evalAst(r.ast, P)); }
+    catch (e) { R.push({ line: lineNo, field: r.ids.join(', '), value: shown.join(', '), msg: 'No se pudo evaluar la regla: ' + e.message }); continue; }
+    if (!ok) R.push({ line: lineNo, field: r.ids.join(', '), value: shown.join(', '), msg: r.description });
+  }
+}
+// ==CORE END==
+</script>
+
+<!-- ============================ INTERFAZ ============================ -->
+<!-- Todo lo que toca la pantalla: acceso, carga de contratos desde GitHub, analisis con progreso, tabla y exportacion. -->
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  /* ---- Configuración fija ----
+     REPO: de donde se descargan los contratos. FILES: nombres de los contratos que se buscan en la carpeta de cada empresa
+     (si una empresa no tiene alguno, simplemente no aparece). Para sumar un tipo de contrato nuevo: agregar su nombre a FILES. */
+  const REPO = { owner: 'OSAMDLZ', repo: 'ValidationGrid', ref: 'main' };
+  const FILES = ['productos.rules', 'clientes.rules'];
+  // EMPRESAS. Para agregar una: nueva fila aqui + carpeta companies/<carpeta>/ en el repositorio.
+  //   id       : identificador interno (minusculas, sin espacios). Entra en el calculo del hash.
+  //   label    : nombre que ve el usuario.
+  //   keyHash  : SHA-256 de  "ValidationGrid|<id>|<clave>"  (ver como generarlo en la guia del inicio).
+  //   folders  : nombre(s) de la carpeta en el repo; se prueban en orden hasta que una responda.
+  // OJO: el hash NO es seguridad real (ver "Seguridad" en la guia). Solo evita que la clave se lea a simple vista.
+  const COMPANIES = [
+    { id: 'otro',         label: 'Otro',         folders: ['otro'],
+      keyHash: '9825f94b12cc2b3e63b9801bcd022e4a2034728539ba08764808afed7faf66c1' },
+    // la carpeta del repositorio hoy se llama "mobilevendor " (con espacio al final); se prueban ambas
+    { id: 'mobilevendor', label: 'Mobilevendor', folders: ['mobilevendor ', 'mobilevendor'],
+      keyHash: '8241729e928d2ebeff762cab8ce5985379f151e6caf4e2aecbc053b7e3b9094f' }
+  ];
+
+  /** SHA-256 en hexadecimal (usa la API del navegador; requiere https o abrir el archivo localmente). */
+  async function sha256(text) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  /* ---- Estado (variables de la sesion; nada se guarda salvo la copia de contratos para uso sin conexion) ---- */
+  let company = null;            // empresa que ingresó
+  let contracts = {};            // nombre -> { raw, source }
+  let compiled = null;           // contrato compilado seleccionado
+  let file = null;
+  let lastResults = [];
+  const MAX_ROWS = 5000;
+
+  const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+  const fmtNow = () => new Date().toLocaleString('es-CO', { dateStyle: 'full', timeStyle: 'medium' });
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function showInfo(title, html) {
+    return new Promise(res => {
+      $('infoTitle').textContent = title; $('infoBody').innerHTML = html;
+      const d = $('dlgInfo'); const done = () => { d.removeEventListener('close', done); res(); };
+      d.addEventListener('close', done); d.showModal();
+    });
+  }
+  $('infoOk').onclick = () => $('dlgInfo').close();
+
+  /* ---- Contratos de la empresa (desde GitHub) ---- */
+  /** Descarga un contrato de la carpeta de la empresa (raw.githubusercontent.com).
+      Devuelve { text } si lo encontro, { missing } si no existe (404 = la empresa no lo tiene) o { failed } si hubo error de red. */
+  async function fetchRules(c, fileName) {
+    let netErr = false;
+    for (const folder of c.folders) {
+      const url = `https://raw.githubusercontent.com/${REPO.owner}/${REPO.repo}/${REPO.ref}/companies/${encodeURIComponent(folder)}/${fileName}`;
+      try {
+        const res = await fetch(url, { cache: 'no-cache' });
+        if (res.ok) return { text: await res.text() };
+        if (res.status !== 404) netErr = true;
+      } catch { netErr = true; }
+    }
+    return netErr ? { failed: true } : { missing: true };   // missing = la empresa no tiene ese contrato
+  }
+  /** Carga los contratos de la empresa. Si GitHub falla usa la ultima copia guardada en el navegador (localStorage, 'vd_cache_<empresa>_<archivo>'). */
+  async function loadCompany(c) {
+    contracts = {}; const notes = []; let offline = false;
+    const got = await Promise.all(FILES.map(f => fetchRules(c, f)));
+    FILES.forEach((f, i) => {
+      const r = got[i], ck = `vd_cache_${c.id}_${f}`;
+      let text = null, source = 'github';
+      if (r.text !== undefined) { text = r.text; lsSet(ck, text); }
+      else if (r.failed) {
+        text = lsGet(ck); source = 'cache';
+        if (text) offline = true; else notes.push(`${f}: no se pudo descargar`);
+      }
+      if (!text) return;
+      try { const k = compileContract(text); contracts[k.name] = { raw: text, source }; }
+      catch (e) { notes.push(`${f}: ${e.message}`); }
+    });
+    return { notes, offline };
+  }
+  function refreshCombo() {
+    const sel = $('contrato'), names = Object.keys(contracts).sort((a, b) => a.localeCompare(b));
+    sel.innerHTML = `<option value="">${names.length ? 'Seleccione un contrato…' : 'Sin contratos disponibles'}</option>` +
+      names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    onContractChange();
+  }
+  function onContractChange() {
+    const name = $('contrato').value; compiled = null; $('avisos').innerHTML = '';
+    if (name && contracts[name]) {
+      try {
+        compiled = compileContract(contracts[name].raw);
+        $('avisos').innerHTML = compiled.warnings.map(w => `<div>${esc(w)}</div>`).join('');
+        $('fileInput').accept = [compiled.ext, '.csv', '.txt'].filter(Boolean).join(',');
+      } catch (e) { $('avisos').innerHTML = `<div>${esc(e.message)}</div>`; }
+    }
+    updateButtons();
+  }
+  function updateButtons() { $('btnAnalizar').disabled = !(compiled && file); }
+
+  /* ---- Acceso por empresa ---- */
+  function showLogin() {
+    $('empresa').innerHTML = '<option value="">Seleccione empresa…</option>' +
+      COMPANIES.map(c => `<option value="${c.id}">${esc(c.label)}</option>`).join('');
+    $('clave').value = ''; $('loginErr').textContent = '';
+    $('loginOk').disabled = false; $('loginOk').textContent = 'Ingresar';
+    if (!$('dlgLogin').open) $('dlgLogin').showModal();
+    $('empresa').focus();
+  }
+  $('dlgLogin').addEventListener('cancel', e => e.preventDefault());   // no se puede cerrar sin ingresar
+  $('loginForm').onsubmit = async e => {
+    e.preventDefault();
+    const c = COMPANIES.find(x => x.id === $('empresa').value), err = $('loginErr');
+    if (!c) { err.textContent = 'Seleccione una empresa.'; return; }
+    if (!(window.crypto && crypto.subtle)) { err.textContent = 'Este navegador no permite verificar la clave (abra el archivo localmente o use https).'; return; }
+    if (await sha256(`ValidationGrid|${c.id}|${$('clave').value}`) !== c.keyHash) { err.textContent = 'Clave incorrecta.'; $('clave').select(); return; }
+    err.textContent = ''; $('loginOk').disabled = true; $('loginOk').textContent = 'Cargando contratos…';
+    const r = await loadCompany(c);
+    company = c; $('dlgLogin').close();
+    $('whoName').textContent = c.label; $('who').hidden = false;
+    $('hintContratos').textContent = `Contratos de ${c.label} sincronizados desde github.com/${REPO.owner}/${REPO.repo}.`;
+    refreshCombo();
+    const n = Object.keys(contracts).length;
+    await showInfo('Contratos cargados',
+      (n ? `<p>Se encontraron <b>${n}</b> archivo(s) de contrato para <b>${esc(c.label)}</b>.</p>`
+         : `<p><b>${esc(c.label)}</b> aún no tiene contratos publicados en el repositorio.</p>`) +
+      `<p style="color:var(--muted)">${esc(fmtNow())}</p>` +
+      (r.offline ? '<p style="color:var(--danger)">Sin conexión con GitHub: se usan los contratos guardados en este navegador.</p>' : '') +
+      (r.notes.length ? `<p style="color:var(--danger)">${r.notes.map(esc).join('<br>')}</p>` : ''));
+  };
+  $('btnCambiar').onclick = () => {
+    resetUI(); company = null; contracts = {}; refreshCombo();
+    $('who').hidden = true; $('hintContratos').textContent = ''; showLogin();
+  };
+
+  /* ---- Selección de contrato y archivo ----
+     'Analizar' se habilita solo cuando hay contrato valido y archivo elegido. */
+  $('contrato').onchange = onContractChange;
+  $('btnExaminar').onclick = () => $('fileInput').click();
+  $('fileInput').onchange = e => {
+    file = e.target.files[0] || null;
+    $('archivoTxt').value = file ? file.name : '';
+    if (file && compiled && compiled.ext && !file.name.toLowerCase().endsWith(compiled.ext))
+      $('avisos').innerHTML += `<div>El contrato espera archivos ${esc(compiled.ext)}; se analizará de todos modos.</div>`;
+    updateButtons();
+  };
+  /* ---- Análisis ----
+     Lee el archivo (UTF-8; si no es valido, Windows-1252) y procesa en bloques de 2000 lineas cediendo el control
+     al navegador entre bloques, para que la barra de progreso avance y la pantalla no se congele (equivale al Task.Run del .exe). */
+  async function readText(f) {
+    const buf = await f.arrayBuffer();
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+    catch { return new TextDecoder('windows-1252').decode(buf); }
+  }
+  const tick = () => new Promise(r => setTimeout(r, 0));
+
+  $('btnAnalizar').onclick = async () => {
+    if (!compiled || !file) return;
+    const dlg = $('dlgProg'), bar = $('prog'), txt = $('progTxt');
+    dlg.addEventListener('cancel', e => e.preventDefault());
+    bar.removeAttribute('value'); txt.textContent = 'Leyendo archivo…';
+    dlg.showModal(); await tick();
+    let run;
+    try {
+      const text = await readText(file);
+      const lines = text.split(/\r\n|\n|\r/);
+      const run0 = createRun(compiled); run = run0;
+      const total = lines.length, CHUNK = 2000;
+      bar.max = total; bar.value = 0;
+      for (let i = compiled.hasHeader ? 1 : 0; i < total; i += CHUNK) {
+        const end = Math.min(i + CHUNK, total);
+        for (let k = i; k < end; k++) processLine(run0, k + 1, lines[k]);
+        bar.value = end; txt.textContent = `${Math.round(end / total * 100)} % · línea ${end.toLocaleString('es-CO')} de ${total.toLocaleString('es-CO')}`;
+        await tick();
+      }
+    } catch (e) {
+      dlg.close(); showInfo('Error', esc(e.message)); return;
+    }
+    dlg.close();
+    lastResults = run.results; renderResults(run.analyzed);
+  };
+
+  /** Pinta la tabla (maximo MAX_ROWS filas para no saturar el navegador; Exportar incluye todas) y el resumen. */
+  function renderResults(analyzed) {
+    const body = $('tbody'), R = lastResults, shown = R.slice(0, MAX_ROWS);
+    body.innerHTML = shown.map(r => {
+      const vacio = r.value.trim() === '';
+      return `<tr><td class="num">${r.line}</td><td title="${esc(r.field)}">${esc(r.field)}</td>` +
+        `<td class="err${vacio ? ' vacio' : ''}" title="${esc(r.value)}">${vacio ? '(vacío)' : esc(r.value)}</td>` +
+        `<td title="${esc(r.msg)}">${esc(r.msg)}</td></tr>`;
+    }).join('');
+    $('vacio').style.display = R.length ? 'none' : 'block';
+    $('vacio').textContent = R.length ? '' : '✔ Sin incidencias.';
+    const s = $('resumen');
+    s.className = R.length ? 'bad' : 'ok';
+    s.textContent = `${analyzed.toLocaleString('es-CO')} líneas analizadas · ${R.length.toLocaleString('es-CO')} incidencia(s)`;
+    $('nota').textContent = R.length > MAX_ROWS ? `Mostrando las primeras ${MAX_ROWS.toLocaleString('es-CO')}; Exportar incluye todas.` : '';
+    $('btnLimpiar').disabled = false; $('btnExportar').disabled = false;
+  }
+
+  /* ---- Limpiar / Exportar ----
+     Exportar genera un CSV con ';' y BOM UTF-8 para que Excel abra bien las tildes. */
+  function resetUI() {
+    lastResults = []; file = null; compiled = null;
+    $('tbody').innerHTML = ''; $('archivoTxt').value = ''; $('fileInput').value = '';
+    $('contrato').value = ''; $('resumen').textContent = ''; $('resumen').className = ''; $('nota').textContent = '';
+    $('avisos').innerHTML = ''; $('vacio').style.display = 'block';
+    $('vacio').innerHTML = 'Seleccione un contrato y un archivo, luego pulse <b>Analizar</b>.';
+    $('btnLimpiar').disabled = true; $('btnExportar').disabled = true; updateButtons();
+  }
+  $('btnLimpiar').onclick = resetUI;
+  $('btnExportar').onclick = () => {
+    const q = s => '"' + String(s).replace(/"/g, '""') + '"';
+    const csv = '\ufeff' + ['Línea;Campo;Error;Mensaje',
+      ...lastResults.map(r => [r.line, q(r.field), q(r.value), q(r.msg)].join(';'))].join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = `incidencias_${(compiled ? compiled.name : 'resultado').replace(/[^\w.-]+/g, '_')}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  /* ---- Columnas redimensionables (arrastrar el borde derecho del encabezado) ---- */
+  const cols = document.querySelectorAll('#tabla col');
+  document.querySelectorAll('#tabla th .grip').forEach((g, i) => {
+    g.parentElement.style.position = 'sticky';
+    g.addEventListener('pointerdown', e => {
+      e.preventDefault(); g.setPointerCapture(e.pointerId);
+      const x0 = e.clientX, w0 = cols[i].getBoundingClientRect().width;
+      const mv = ev => { cols[i].style.width = Math.max(30, w0 + ev.clientX - x0) + 'px'; };
+      const up = () => { g.removeEventListener('pointermove', mv); g.removeEventListener('pointerup', up); };
+      g.addEventListener('pointermove', mv); g.addEventListener('pointerup', up);
+    });
+  });
+
+  showLogin();
+})();
+</script>
+</body>
+</html>
